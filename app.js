@@ -390,6 +390,104 @@ function stockForm(p) {
   document.getElementById('back').onclick = () => goodsPage();
 }
 
-openDB().then(d => { db = d; navigator.storage?.persist?.(); document.querySelectorAll('nav button').forEach((b, i) => b.onclick = [home, () => customers(), () => goodsPage(), ledger][i]); return home(); })
+const enc = new TextEncoder();
+const b64 = buf => { const a = new Uint8Array(buf); let s = ''; for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768)); return btoa(s); };
+const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function makeKey(password, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+}
+const fingerprint = async (password, salt) => b64(await crypto.subtle.exportKey('raw', await makeKey(password, salt)));
+const saved = () => JSON.parse(localStorage.getItem('dokan-pass') || 'null');
+async function remember(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  localStorage.setItem('dokan-pass', JSON.stringify({ salt: b64(salt), hash: await fingerprint(password, salt) }));
+}
+const matches = async password => { const p = saved(); return !p || await fingerprint(password, bytes(p.salt)) === p.hash; };
+
+function readAll() {
+  return new Promise((ok, fail) => {
+    const tr = db.transaction(['customers', 'products']);
+    const c = tr.objectStore('customers').getAll(), p = tr.objectStore('products').getAll();
+    tr.oncomplete = () => ok({ customers: c.result, products: p.result });
+    tr.onerror = tr.onabort = () => fail(tr.error);
+  });
+}
+// পুরোনো তথ্য মোছা আর নতুন তথ্য বসানো একই লেনদেনে, মাঝপথে ব্যর্থ হলে আগেরটাই থাকবে
+function replaceAll(data) {
+  return new Promise((ok, fail) => {
+    const tr = db.transaction(['customers', 'products'], 'readwrite');
+    ['customers', 'products'].forEach(n => {
+      const st = tr.objectStore(n);
+      st.clear();
+      data[n].forEach(x => st.put(x));
+    });
+    tr.oncomplete = ok;
+    tr.onerror = tr.onabort = () => fail(tr.error);
+  });
+}
+
+function settings() {
+  nav(4);
+  const first = !saved(), last = Number(localStorage.getItem('dokan-last'));
+  app.innerHTML = `<h3>ব্যাকআপ</h3><p>শেষ ব্যাকআপ: <b>${last ? when(last) : 'এখনও হয়নি'}</b></p>
+    <form id="b"><input name="pass" type="password" minlength="8" required placeholder="${first ? 'নতুন ব্যাকআপ পাসওয়ার্ড (৮+ অক্ষর)' : 'ব্যাকআপ পাসওয়ার্ড'}">
+    ${first ? '<input name="again" type="password" required placeholder="পাসওয়ার্ড আবার লিখুন"><p class="card warn">পাসওয়ার্ডটি লিখে নিরাপদে রাখুন। ভুলে গেলে ব্যাকআপ ফাইল খোলা যাবে না।</p>' : ''}
+    <button>ব্যাকআপ ফাইল বানান</button></form><div id="out"></div>
+    <h3>রিস্টোর</h3><form id="r"><input name="file" type="file" required><input name="pass" type="password" required placeholder="ওই ফাইলের পাসওয়ার্ড"><button class="plain">ফাইল থেকে ফিরিয়ে আনুন</button></form>`;
+  document.getElementById('b').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target.elements, btn = e.submitter, pass = f.pass.value;
+    if (first && pass !== f.again.value) return alert('দুই পাসওয়ার্ড মেলেনি।');
+    btn.disabled = true;
+    try {
+      if (!await matches(pass)) return alert('পাসওয়ার্ড ভুল। ব্যাকআপ হবে না।');
+      const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await makeKey(pass, salt), enc.encode(JSON.stringify(await readAll())));
+      if (first) await remember(pass);
+      const name = `dokan-backup-${localNow().replace(/[:T]/g, '-')}.txt`;
+      const file = new File([JSON.stringify({ app: 'dokan', salt: b64(salt), iv: b64(iv), data: b64(data) })], name, { type: 'text/plain' });
+      const out = document.getElementById('out');
+      out.innerHTML = `<p class="card">ফাইল তৈরি। এবার ফোনের বাইরে রাখুন।</p><button id="share">Google Drive-এ পাঠান</button> <button class="plain" id="save">ফোনে ডাউনলোড</button>`;
+      const done = () => localStorage.setItem('dokan-last', Date.now());
+      document.getElementById('share').onclick = async () => {
+        if (!navigator.canShare?.({ files: [file] })) return alert('শেয়ার করা যাচ্ছে না। ডাউনলোড করে Drive-এ আপলোড করুন।');
+        try { await navigator.share({ files: [file] }); done(); } catch (err) {}
+      };
+      document.getElementById('save').onclick = () => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(file); a.download = name; a.click(); done();
+      };
+    } catch (err) {
+      alert('ব্যাকআপ বানানো যায়নি।');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  document.getElementById('r').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target.elements, pass = f.pass.value;
+    if (!await matches(pass)) return alert('পাসওয়ার্ড এই অ্যাপের ব্যাকআপ পাসওয়ার্ডের সাথে মেলে না।');
+    let data;
+    try {
+      const j = JSON.parse(await f.file.files[0].text());
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(j.iv) }, await makeKey(pass, bytes(j.salt)), bytes(j.data));
+      data = JSON.parse(new TextDecoder().decode(plain));
+    } catch (err) {
+      return alert('ফাইল বা পাসওয়ার্ড ঠিক নেই। কিছু বদলানো হয়নি।');
+    }
+    if (!confirm('এখনকার সব তথ্য মুছে ব্যাকআপের তথ্য বসবে। চালিয়ে যাবেন?')) return;
+    try {
+      await replaceAll(data);
+      if (!saved()) await remember(pass);
+      alert('সব তথ্য ফিরে এসেছে।');
+      home();
+    } catch (err) {
+      alert('রিস্টোর হয়নি। আগের তথ্যই আছে।');
+    }
+  };
+}
+
+openDB().then(d => { db = d; navigator.storage?.persist?.(); document.querySelectorAll('nav button').forEach((b, i) => b.onclick = [home, () => customers(), () => goodsPage(), ledger, settings][i]); return home(); })
   .catch(() => app.textContent = 'ডেটা খোলা যায়নি। সাধারণ Chrome ট্যাবে খুলুন।');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
