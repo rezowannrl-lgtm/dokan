@@ -3,8 +3,8 @@ let db, list = [];
 
 function openDB() {
   return new Promise((ok, fail) => {
-    const r = indexedDB.open('dokan', 2);
-    r.onupgradeneeded = () => ['customers', 'products'].forEach(n => {
+    const r = indexedDB.open('dokan', 3);
+    r.onupgradeneeded = () => ['customers', 'products', 'suppliers'].forEach(n => {
       if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, { keyPath: 'id' });
     });
     r.onblocked = () => alert('অ্যাপের অন্য সব ট্যাব বন্ধ করে আবার খুলুন।');
@@ -143,7 +143,7 @@ async function home() {
   $('sale').onclick = () => customers('sale');
   $('pay').onclick = () => customers('pay');
   $('person').onclick = () => form();
-  $('box').onclick = () => goodsPage();
+  $('box').onclick = () => suppliersPage();
   $('find').oninput = e => {
     const q = e.target.value.trim().toLowerCase();
     const people = q ? list.filter(c => (c.name + c.mobile + c.village).toLowerCase().includes(q)) : [];
@@ -293,10 +293,11 @@ async function goodsPage(cat = 'সব') {
   nav(2);
   const list = (await products()).filter(p => cat === 'সব' || p.cat === cat)
     .sort((x, y) => (y.sell - y.buy) - (x.sell - x.buy));
-  app.innerHTML = `<button id="add">+ নতুন পণ্য</button><select id="cat">${['সব', ...CATS].map(x => `<option ${x === cat ? 'selected' : ''}>${x}</option>`).join('')}</select>
+  app.innerHTML = `<button id="add">+ নতুন পণ্য</button> <button class="plain" id="sups">সাপ্লায়ার ও মাল কেনা</button><select id="cat">${['সব', ...CATS].map(x => `<option ${x === cat ? 'selected' : ''}>${x}</option>`).join('')}</select>
     ${list.map(p => `<button class="row" data-id="${p.id}"><div><b>${esc(p.name)}</b><small>${p.cat} · ${esc(p.company)} ${esc(p.supplier)}</small><small>ক্রয় ${taka(p.buy)}, বিক্রয় ${taka(p.sell)}, লাভ ${taka(p.sell - p.buy)}</small></div><span>${stockText(p)}</span></button><button class="plain stock" data-s="${p.id}">+ স্টক যোগ বা সংশোধন</button>`).join('') || '<p>কোনো পণ্য নেই।</p>'}`;
   document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => stockForm(list.find(p => p.id === b.dataset.s)));
   document.getElementById('add').onclick = () => goodsForm();
+  document.getElementById('sups').onclick = suppliersPage;
   document.getElementById('cat').onchange = e => goodsPage(e.target.value);
   document.querySelectorAll('.row').forEach(b => b.onclick = async () => goodsForm((await products()).find(p => p.id === b.dataset.id)));
 }
@@ -411,22 +412,23 @@ async function remember(password) {
 }
 const matches = async password => { const p = saved(); return !p || await fingerprint(password, bytes(p.salt)) === p.hash; };
 
+const STORES = ['customers', 'products', 'suppliers'];
 function readAll() {
   return new Promise((ok, fail) => {
-    const tr = db.transaction(['customers', 'products']);
-    const c = tr.objectStore('customers').getAll(), p = tr.objectStore('products').getAll();
-    tr.oncomplete = () => ok({ customers: c.result, products: p.result });
+    const tr = db.transaction(STORES);
+    const q = STORES.map(n => tr.objectStore(n).getAll());
+    tr.oncomplete = () => ok(Object.fromEntries(STORES.map((n, i) => [n, q[i].result])));
     tr.onerror = tr.onabort = () => fail(tr.error);
   });
 }
 // পুরোনো তথ্য মোছা আর নতুন তথ্য বসানো একই লেনদেনে, মাঝপথে ব্যর্থ হলে আগেরটাই থাকবে
 function replaceAll(data) {
   return new Promise((ok, fail) => {
-    const tr = db.transaction(['customers', 'products'], 'readwrite');
-    ['customers', 'products'].forEach(n => {
+    const tr = db.transaction(STORES, 'readwrite');
+    STORES.forEach(n => {
       const st = tr.objectStore(n);
       st.clear();
-      data[n].forEach(x => st.put(x));
+      (data[n] || []).forEach(x => st.put(x));
     });
     tr.oncomplete = ok;
     tr.onerror = tr.onabort = () => fail(tr.error);
@@ -562,6 +564,151 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) leftAt = Date.now();
   else if (db && conf().pin && leftAt && Date.now() - leftAt > 120000) lockScreen();
 });
+
+const suppliers = () => new Promise((ok, fail) => {
+  const q = db.transaction('suppliers').objectStore('suppliers').getAll();
+  q.onsuccess = () => ok(q.result);
+  q.onerror = () => fail(q.error);
+});
+
+async function suppliersPage() {
+  nav(2);
+  const list = await suppliers();
+  app.innerHTML = `<div class="card">সাপ্লায়ারদের পাবে<span class="due big">${taka(list.reduce((n, x) => n + x.due, 0))}</span></div><button id="add">+ নতুন সাপ্লায়ার</button>
+    ${list.map(x => `<button class="row" data-id="${x.id}"><div><b>${esc(x.name)}</b><small>${esc(x.rep)} ${esc(x.mobile)}</small></div><span class="due">${taka(x.due)}</span></button>`).join('') || '<p>কোনো সাপ্লায়ার নেই।</p>'}`;
+  document.getElementById('add').onclick = () => supplierForm();
+  app.querySelectorAll('[data-id]').forEach(b => b.onclick = () => supplierPage(b.dataset.id));
+}
+
+function supplierForm(x) {
+  app.innerHTML = `<form id="f">${field('name', 'কোম্পানি / সাপ্লায়ারের নাম', x?.name, 'required')}${field('rep', 'প্রতিনিধি', x?.rep)}${field('mobile', 'মোবাইল', x?.mobile, 'type="tel"')}
+    ${field('limit', 'সর্বোচ্চ ক্রয় সীমা (বাকি) ৳', x?.limit || '', 'type="number" min="0" step="any"')}${x ? '' : field('due', 'আগের দেনা ৳', '', 'type="number" min="0" step="any"')}
+    <button>সেভ করুন</button> <button type="button" class="plain" id="back">ফিরে যান</button></form>`;
+  document.getElementById('back').onclick = () => x ? supplierPage(x.id) : suppliersPage();
+  document.getElementById('f').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target.elements;
+    e.submitter.disabled = true;
+    const now = Date.now();
+    const item = x ? (await suppliers()).find(y => y.id === x.id) : { id: 's' + now, created: now, due: Number(f.due.value || 0), tx: [] };
+    Object.assign(item, { name: f.name.value.trim(), rep: f.rep.value.trim(), mobile: f.mobile.value.trim(), limit: Number(f.limit.value || 0) });
+    const tr = db.transaction('suppliers', 'readwrite');
+    tr.objectStore('suppliers').put(item);
+    tr.oncomplete = () => supplierPage(item.id);
+    tr.onerror = tr.onabort = () => { e.submitter.disabled = false; alert('সেভ হয়নি।'); };
+  };
+}
+
+// দেনা, স্টক আর গড় ক্রয় দাম একই লেনদেনে বদলায়
+function saveSupply(sid, entry, remove) {
+  return new Promise((ok, fail) => {
+    const tr = db.transaction(['suppliers', 'products'], 'readwrite');
+    const ss = tr.objectStore('suppliers'), ps = tr.objectStore('products');
+    ss.get(sid).onsuccess = e => {
+      const x = e.target.result;
+      const t = remove ? x.tx.find(y => y.id === entry.id) : entry;
+      if (remove && t.deleted) return;
+      if (remove) t.deleted = Date.now(); else x.tx.push(t);
+      x.due += (remove ? -1 : 1) * (t.total - t.paid);
+      ss.put(x);
+      const groups = {};
+      (t.items || []).forEach(i => (groups[i.pid] = groups[i.pid] || []).push(i));
+      Object.entries(groups).forEach(([pid, items]) => ps.get(pid).onsuccess = ev => {
+        const p = ev.target.result;
+        if (!p) return;
+        const size = p.sackKg || 1;
+        items.forEach(i => {
+          if (remove) { p.stock -= i.base; return; }
+          const old = Math.max(0, p.stock / size);
+          p.buy = +((old * p.buy + i.qty * i.price) / (old + i.qty)).toFixed(2);
+          p.stock += i.base;
+          p.purchases = [...(p.purchases || []), { at: t.at, qty: i.qty, price: i.price, supplier: x.name }];
+        });
+        if (remove) p.purchases = [...(p.purchases || []), { at: Date.now(), qty: +(p.stock / size).toFixed(2), from: +((p.stock + items.reduce((n, i) => n + i.base, 0)) / size).toFixed(2), fix: true, supplier: x.name + ' (ইনভয়েস মোছা)' }];
+        p.supplier = x.name;
+        ps.put(p);
+      });
+    };
+    tr.oncomplete = ok;
+    tr.onerror = tr.onabort = () => fail(tr.error);
+  });
+}
+
+async function supplierPage(id) {
+  nav(2);
+  const x = (await suppliers()).find(y => y.id === id);
+  app.innerHTML = `<button class="plain" id="up">‹ সাপ্লায়ার</button><h3>${esc(x.name)}</h3><small>${esc(x.rep)} ${esc(x.mobile)}</small>
+    <div class="card">আমাদের দেনা<span class="due big">${taka(x.due)}</span>${x.limit ? `<small>সর্বোচ্চ সীমা ${taka(x.limit)}</small>` : ''}</div>
+    ${x.limit && x.due > x.limit ? '<div class="card warn">ক্রয় সীমা পার হয়েছে।</div>' : ''}
+    <p><button id="buy">মাল কেনা</button> <button id="pay">টাকা পরিশোধ</button> <button class="plain" id="edit">তথ্য বদলান</button></p>
+    ${x.tx.filter(t => !t.deleted).sort((a, b) => b.at - a.at).map(t => `<div class="card">${t.items ? `<b>ইনভয়েস ${esc(t.no)}</b>` : '<b>টাকা পরিশোধ</b>'}<small>${when(t.at)}</small>
+      ${(t.items || []).map(i => `<div>${esc(i.name)} <small>${esc(i.cat)} · ${i.qty} ${i.unit} × ${taka(i.price)} = ${taka(i.qty * i.price)}</small></div>`).join('')}
+      ${t.items ? `মোট ${taka(t.total)}, পরিশোধ ${taka(t.paid)}` : taka(t.paid)}
+      ${t.photo ? `<img class="memo" src="${t.photo}" alt="ইনভয়েসের ছবি">` : ''}</div><button class="plain del" data-t="${t.id}">এই এন্ট্রি মুছুন</button>`).join('')}`;
+  const $ = k => document.getElementById(k);
+  $('up').onclick = suppliersPage;
+  $('buy').onclick = () => supplyForm(x, true);
+  $('pay').onclick = () => supplyForm(x, false);
+  $('edit').onclick = () => supplierForm(x);
+  app.querySelectorAll('[data-t]').forEach(b => b.onclick = async () => {
+    if (!confirm('মুছবেন? দেনা আর স্টক আগের হিসাবে ফিরবে। গড় ক্রয় দাম দরকার হলে পণ্য পাতায় ঠিক করুন।')) return;
+    await saveSupply(id, { id: b.dataset.t }, true);
+    supplierPage(id);
+  });
+}
+
+async function supplyForm(x, buying) {
+  const goods = buying ? await products() : [], cart = [];
+  if (buying && !goods.length) { alert('আগে পণ্য পাতায় পণ্যটি যোগ করুন।'); return goodsPage(); }
+  app.innerHTML = `<form id="f"><h3>${esc(x.name)}: ${buying ? 'মাল কেনা' : 'টাকা পরিশোধ'}</h3>
+    <label>তারিখ ও সময়<input name="at" type="datetime-local" value="${localNow()}" required></label>
+    ${buying ? `<input name="no" placeholder="ইনভয়েস নম্বর"><div class="card"><select name="pid">${goods.map(p => `<option value="${p.id}">${esc(p.name)} (${p.cat})</option>`).join('')}</select>
+    <input name="qty" type="number" min="0" step="any"><input name="price" type="number" min="0" step="any"><button type="button" id="additem">তালিকায় যোগ</button><div id="cart"></div><b id="sum"></b></div>` : ''}
+    <input name="paid" type="number" min="${buying ? 0 : 1}" step="any" placeholder="${buying ? 'এখন পরিশোধ ৳ (বাকিতে হলে ফাঁকা)' : 'পরিশোধের পরিমাণ ৳'}" ${buying ? '' : 'required'}>
+    ${buying ? '<label>ইনভয়েসের ছবি<input name="photo" type="file" accept="image/*"></label>' : ''}
+    <button>সেভ করুন</button> <button type="button" class="plain" id="back">ফিরে যান</button></form>`;
+  const f = document.getElementById('f').elements;
+  const total = () => cart.reduce((n, i) => n + i.qty * i.price, 0);
+  document.getElementById('back').onclick = () => supplierPage(x.id);
+  if (buying) {
+    const p = () => goods.find(g => g.id === f.pid.value);
+    const pick = () => {
+      const u = p().sackKg ? 'বস্তা' : 'টি';
+      f.qty.placeholder = `কত ${u}`; f.price.placeholder = `প্রতি ${u} ক্রয় দাম ৳`; f.price.value = p().buy;
+    };
+    const draw = () => {
+      document.getElementById('cart').innerHTML = cart.map((i, n) => `<div>${esc(i.name)} ${i.qty} ${i.unit} × ${taka(i.price)} <button type="button" class="plain" data-n="${n}">বাদ</button></div>`).join('');
+      document.getElementById('sum').textContent = 'মোট ' + taka(total());
+      app.querySelectorAll('[data-n]').forEach(b => b.onclick = () => { cart.splice(b.dataset.n, 1); draw(); });
+    };
+    f.pid.onchange = pick; pick(); draw();
+    document.getElementById('additem').onclick = () => {
+      const g = p(), qty = Number(f.qty.value), price = Number(f.price.value);
+      if (!(qty > 0) || !(price > 0)) return alert('পরিমাণ আর দাম লিখুন।');
+      cart.push({ pid: g.id, name: g.name, cat: g.cat, qty, price, unit: g.sackKg ? 'বস্তা' : 'টি', base: qty * (g.sackKg || 1) });
+      f.qty.value = ''; draw();
+    };
+  }
+  document.getElementById('f').onsubmit = async e => {
+    e.preventDefault();
+    const paid = Number(f.paid.value || 0), sum = total(), btn = e.submitter;
+    if (buying && (f.qty.value || !cart.length)) return alert('পণ্য "তালিকায় যোগ" করে তারপর সেভ করুন।');
+    if (buying && paid > sum) return alert('পরিশোধ মোট দামের বেশি হতে পারবে না।');
+    if (!buying && paid > x.due) return alert('পরিশোধ দেনার বেশি হতে পারবে না।');
+    if (buying && x.limit && x.due + sum - paid > x.limit) alert('সতর্কতা: ক্রয় সীমা পার হচ্ছে।');
+    btn.disabled = true;
+    try {
+      const t = { id: 't' + Date.now(), at: new Date(f.at.value).getTime(), total: sum, paid };
+      if (buying) { t.items = cart; t.no = f.no.value.trim(); }
+      if (buying && f.photo.files[0]) t.photo = await shrink(f.photo.files[0]);
+      await saveSupply(x.id, t, false);
+      supplierPage(x.id);
+    } catch (err) {
+      btn.disabled = false;
+      alert('সেভ হয়নি। আবার চেষ্টা করুন।');
+    }
+  };
+}
 
 openDB().then(d => { db = d; navigator.storage?.persist?.(); document.querySelectorAll('nav button').forEach((b, i) => b.onclick = [home, () => customers(), () => goodsPage(), ledger, settings][i]); applyConf(); return conf().pin ? lockScreen() : home(); })
   .catch(() => app.textContent = 'ডেটা খোলা যায়নি। সাধারণ Chrome ট্যাবে খুলুন।');
