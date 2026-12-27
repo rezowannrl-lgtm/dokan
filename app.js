@@ -132,7 +132,7 @@ async function home() {
   const list = await all(), goods = await products(), tx = rows(list), today = new Date().toDateString();
   const now = tx.filter(r => new Date(r.t.at).toDateString() === today);
   const sum = f => now.reduce((n, r) => n + f(r.t), 0);
-  const low = goods.filter(p => p.stock / (p.sackKg || 1) <= 5);
+  const low = goods.filter(p => p.stock / (p.sackKg || 1) <= (conf().low ?? 5));
   app.innerHTML = `<input id="find" type="search" placeholder="কাস্টমার বা পণ্য খুঁজুন"><div id="found"></div>
     <div class="card">আজকের লাভ<small>তালিকার পণ্য থেকে</small><span class="big profit">${taka(sum(t => (t.items || []).reduce((n, i) => n + (i.price - i.cost) * i.qty, 0)))}</span>
     <div class="stats"><div>বিক্রি<b>${taka(sum(t => t.type === 'sale' ? t.total : 0))}</b></div><div>নগদ ও উশুল<b class="profit">${taka(sum(t => t.paid))}</b></div><div>মোট বাকি<b class="due">${taka(list.reduce((n, c) => n + c.due, 0))}</b></div></div></div>
@@ -166,7 +166,7 @@ async function profile(id) {
   const c = await get(id), r = remaining(c);
   app.innerHTML = `<div class="row">${avatar(c)}<div><b>${esc(c.name)}</b><small>${esc(c.village)} ${esc(c.mobile)}</small></div></div>
     <div class="card">মোট বাকি<br><span class="due big">${taka(c.due)}</span></div>
-    <p><button id="sale">বিক্রি</button> <button id="pay">টাকা জমা</button></p>
+    <p><button id="sale">বিক্রি</button> <button id="pay">টাকা জমা</button> ${c.due > 0 && c.mobile ? '<button class="plain" id="wa">WhatsApp তাগাদা</button>' : ''}</p>
     ${live(c).sort((x, y) => y.at - x.at).map(t => line(c, t, r.left[t.id]) + `<button class="plain del" data-id="${t.id}">এই এন্ট্রি মুছুন</button>`).join('')}
     ${r.opening > 0 ? `<div class="card">আগের বাকি ${taka(r.opening)}<small>${when(c.created)}</small><small>এখনও পাওনা ${taka(r.left.opening)}</small></div>` : ''}
     <p><button class="plain" id="edit">তথ্য বদলান</button> <button class="plain" id="del">কাস্টমার মুছুন</button></p>`;
@@ -174,6 +174,12 @@ async function profile(id) {
   $('sale').onclick = () => entry(c, 'sale');
   $('pay').onclick = () => entry(c, 'pay');
   $('edit').onclick = () => form(c);
+  if ($('wa')) $('wa').onclick = () => {
+    let n = c.mobile.replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d)).replace(/\D/g, '');
+    if (n.startsWith('0')) n = '88' + n;
+    const text = (conf().sms || SMS).replace('{নাম}', c.name).replace('{বাকি}', taka(c.due)).replace('{দোকান}', conf().shop || 'দোকান');
+    window.open(`https://wa.me/${n}?text=${encodeURIComponent(text)}`, '_blank');
+  };
   $('del').onclick = async () => {
     if (!confirm(c.name + ' কে মুছবেন?')) return;
     await store('readwrite', s => s.put({ ...c, deleted: Date.now() }));
@@ -427,14 +433,15 @@ function replaceAll(data) {
   });
 }
 
-function settings() {
+function backupPage() {
   nav(4);
   const first = !saved(), last = Number(localStorage.getItem('dokan-last'));
-  app.innerHTML = `<h3>ব্যাকআপ</h3><p>শেষ ব্যাকআপ: <b>${last ? when(last) : 'এখনও হয়নি'}</b></p>
+  app.innerHTML = `<button class="plain" id="up">‹ সেটিং</button><h3>ব্যাকআপ</h3><p>শেষ ব্যাকআপ: <b>${last ? when(last) : 'এখনও হয়নি'}</b></p>
     <form id="b"><input name="pass" type="password" minlength="8" required placeholder="${first ? 'নতুন ব্যাকআপ পাসওয়ার্ড (৮+ অক্ষর)' : 'ব্যাকআপ পাসওয়ার্ড'}">
     ${first ? '<input name="again" type="password" required placeholder="পাসওয়ার্ড আবার লিখুন"><p class="card warn">পাসওয়ার্ডটি লিখে নিরাপদে রাখুন। ভুলে গেলে ব্যাকআপ ফাইল খোলা যাবে না।</p>' : ''}
     <button>ব্যাকআপ ফাইল বানান</button></form><div id="out"></div>
     <h3>রিস্টোর</h3><form id="r"><input name="file" type="file" required><input name="pass" type="password" required placeholder="ওই ফাইলের পাসওয়ার্ড"><button class="plain">ফাইল থেকে ফিরিয়ে আনুন</button></form>`;
+  document.getElementById('up').onclick = settings;
   document.getElementById('b').onsubmit = async e => {
     e.preventDefault();
     const f = e.target.elements, btn = e.submitter, pass = f.pass.value;
@@ -443,7 +450,7 @@ function settings() {
     try {
       if (!await matches(pass)) return alert('পাসওয়ার্ড ভুল। ব্যাকআপ হবে না।');
       const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-      const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await makeKey(pass, salt), enc.encode(JSON.stringify(await readAll())));
+      const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await makeKey(pass, salt), enc.encode(JSON.stringify({ ...await readAll(), conf: conf() })));
       if (first) await remember(pass);
       const name = `dokan-backup-${localNow().replace(/[:T]/g, '-')}.txt`;
       const file = new File([JSON.stringify({ app: 'dokan', salt: b64(salt), iv: b64(iv), data: b64(data) })], name, { type: 'text/plain' });
@@ -479,6 +486,7 @@ function settings() {
     if (!confirm('এখনকার সব তথ্য মুছে ব্যাকআপের তথ্য বসবে। চালিয়ে যাবেন?')) return;
     try {
       await replaceAll(data);
+      if (data.conf) { setConf({ ...data.conf, pin: conf().pin }); applyConf(); }
       if (!saved()) await remember(pass);
       alert('সব তথ্য ফিরে এসেছে।');
       home();
@@ -488,6 +496,73 @@ function settings() {
   };
 }
 
-openDB().then(d => { db = d; navigator.storage?.persist?.(); document.querySelectorAll('nav button').forEach((b, i) => b.onclick = [home, () => customers(), () => goodsPage(), ledger, settings][i]); return home(); })
+const SMS = 'আসসালামু আলাইকুম {নাম}, আপনার বাকি {বাকি}। সুবিধামতো পরিশোধের অনুরোধ রইল। {দোকান}';
+const conf = () => JSON.parse(localStorage.getItem('dokan-conf') || '{}');
+const setConf = v => localStorage.setItem('dokan-conf', JSON.stringify({ ...conf(), ...v }));
+function applyConf() {
+  document.querySelector('h1').textContent = conf().shop || 'দোকান খাতা';
+  (conf().cats || []).forEach(x => { if (!CATS.includes(x)) CATS.push(x); });
+}
+
+function settings() {
+  nav(4);
+  const items = [['দোকানের তথ্য', shopPage], ['পণ্যের ক্যাটাগরি', catPage], ['অ্যাপ লক (PIN)', pinPage], ['WhatsApp তাগাদার লেখা', smsPage], ['স্টক সতর্কতার সীমা', lowPage], ['ব্যাকআপ ও রিস্টোর', backupPage]];
+  app.innerHTML = items.map(x => `<button class="row">${x[0]}<div></div>›</button>`).join('');
+  app.querySelectorAll('.row').forEach((b, i) => b.onclick = () => items[i][1]());
+}
+
+function sub(title, body, save) {
+  app.innerHTML = `<button class="plain" id="up">‹ সেটিং</button><h3>${title}</h3><form id="s">${body}<button>সেভ করুন</button></form>`;
+  document.getElementById('up').onclick = settings;
+  document.getElementById('s').onsubmit = async e => {
+    e.preventDefault();
+    if (await save(e.target.elements) !== false) { applyConf(); settings(); }
+  };
+}
+const field = (name, label, value, more = '') => `<label>${label}<input name="${name}" value="${esc(value)}" ${more}></label>`;
+
+const shopPage = () => sub('দোকানের তথ্য', field('shop', 'দোকানের নাম', conf().shop) + field('owner', 'মালিকের নাম', conf().owner) + field('phone', 'মোবাইল', conf().phone, 'type="tel"') + field('address', 'ঠিকানা', conf().address),
+  f => setConf({ shop: f.shop.value.trim(), owner: f.owner.value.trim(), phone: f.phone.value.trim(), address: f.address.value.trim() }));
+const catPage = () => sub('পণ্যের ক্যাটাগরি', `<p class="card">${CATS.map(esc).join(', ')}</p>` + field('cat', 'নতুন ক্যাটাগরি', '', 'required'),
+  f => { const x = f.cat.value.trim().replace(/[<>&"]/g, ''); if (x) setConf({ cats: [...(conf().cats || []), x] }); });
+const smsPage = () => sub('তাগাদার লেখা', '<p>{নাম}, {বাকি}, {দোকান} লেখাগুলোর জায়গায় আসল তথ্য বসবে।</p>' + `<textarea name="sms" rows="5" required>${esc(conf().sms || SMS)}</textarea>`,
+  f => setConf({ sms: f.sms.value }));
+const lowPage = () => sub('স্টক সতর্কতার সীমা', field('low', 'কত বস্তা বা টি বাকি থাকলে সতর্ক করবে', conf().low ?? 5, 'type="number" min="0" required'),
+  f => setConf({ low: Number(f.low.value) }));
+
+function pinPage() {
+  if (!saved()) {
+    alert('PIN ভুলে গেলে খোলার জন্য আগে ব্যাকআপ পাসওয়ার্ড বানান।');
+    return backupPage();
+  }
+  sub('অ্যাপ লক', `<p>এখন: <b>${conf().pin ? 'চালু' : 'বন্ধ'}</b></p>` + field('pass', 'ব্যাকআপ পাসওয়ার্ড', '', 'type="password" required') + field('pin', 'নতুন PIN (৪-৬ সংখ্যা, বন্ধ করতে ফাঁকা)', '', 'type="password" inputmode="numeric" pattern="[0-9]{4,6}"'), async f => {
+    if (!await matches(f.pass.value)) { alert('পাসওয়ার্ড ভুল।'); return false; }
+    if (!f.pin.value) return setConf({ pin: null });
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    setConf({ pin: { salt: b64(salt), hash: await fingerprint(f.pin.value, salt) } });
+  });
+}
+
+function lockScreen() {
+  const bar = document.querySelector('nav');
+  bar.hidden = true;
+  app.innerHTML = `<form id="l"><input name="pin" type="password" placeholder="PIN বা ব্যাকআপ পাসওয়ার্ড" required><button>খুলুন</button></form>`;
+  document.getElementById('l').onsubmit = async e => {
+    e.preventDefault();
+    const v = e.target.elements.pin.value, p = conf().pin;
+    if (await fingerprint(v, bytes(p.salt)) !== p.hash && !await matches(v)) return alert('ভুল হয়েছে।');
+    bar.hidden = false;
+    home();
+  };
+}
+
+// ২ মিনিটের বেশি বাইরে থাকলে আবার PIN চাইবে
+let leftAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) leftAt = Date.now();
+  else if (db && conf().pin && leftAt && Date.now() - leftAt > 120000) lockScreen();
+});
+
+openDB().then(d => { db = d; navigator.storage?.persist?.(); document.querySelectorAll('nav button').forEach((b, i) => b.onclick = [home, () => customers(), () => goodsPage(), ledger, settings][i]); applyConf(); return conf().pin ? lockScreen() : home(); })
   .catch(() => app.textContent = 'ডেটা খোলা যায়নি। সাধারণ Chrome ট্যাবে খুলুন।');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
