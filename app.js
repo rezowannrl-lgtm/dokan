@@ -231,6 +231,8 @@ async function entry(c, type) {
     const paid = Number(f.paid.value || 0), total = sale ? Number(f.total.value) : 0;
     if (sale && paid > total) return alert('নগদ টাকা মোট দামের বেশি হতে পারবে না।');
     if (!sale && paid > c.due) return alert('জমা মোট বাকির বেশি হতে পারবে না।');
+    if (sale && f.qty?.value) return alert('পণ্যটি এখনও তালিকায় যোগ হয়নি। আগে "তালিকায় যোগ" চাপুন, তারপর সেভ করুন।');
+    if (sale && goods.length && !cart.length && !confirm('তালিকা থেকে কোনো পণ্য নেননি, তাই স্টক কমবে না। এভাবেই সেভ করবেন?')) return;
     btn.disabled = true;
     try {
       const t = { id: String(Date.now()), type, at: new Date(f.at.value).getTime(), created: Date.now(), total, paid };
