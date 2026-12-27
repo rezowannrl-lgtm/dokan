@@ -25,18 +25,19 @@ const taka = n => '৳ ' + Number(n || 0).toLocaleString('bn-BD');
 const when = t => new Date(t).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
 const avatar = c => c.photo ? `<img src="${c.photo}" alt="">` : `<span class="av">${esc(c.name[0])}</span>`;
 
-async function customers() {
+async function customers(mode) {
   nav(1);
   list = (await store('readonly', s => s.getAll())).filter(c => !c.deleted);
   app.innerHTML = `<input id="q" type="search" placeholder="নাম, মোবাইল বা গ্রাম">
     <button id="add">+ নতুন কাস্টমার</button><div id="items" style="margin-top:10px"></div>`;
+  if (mode) app.insertAdjacentHTML('afterbegin', `<h3>${mode === 'sale' ? 'কার কাছে বিক্রি?' : 'কে টাকা দিল?'}</h3>`);
   const draw = () => {
     const q = document.getElementById('q').value.trim().toLowerCase();
     const found = list.filter(c => (c.name + c.mobile + c.village).toLowerCase().includes(q));
     document.getElementById('items').innerHTML = found.map(c =>
       `<button class="row" data-id="${c.id}">${avatar(c)}<div>${esc(c.name)}<small>${esc(c.village)} ${esc(c.mobile)}</small></div><span class="due">${taka(c.due)}</span></button>`
     ).join('') || '<p>কোনো কাস্টমার নেই। উপরের বোতাম চেপে যোগ করুন।</p>';
-    document.querySelectorAll('.row').forEach(b => b.onclick = () => profile(b.dataset.id));
+    document.querySelectorAll('.row').forEach(b => b.onclick = async () => mode ? entry(await get(b.dataset.id), mode) : profile(b.dataset.id));
   };
   document.getElementById('q').oninput = draw;
   document.getElementById('add').onclick = () => form();
@@ -118,16 +119,41 @@ const line = (c, t, left) => `<div class="card"><b>${esc(c.name)}</b> · ${t.typ
 
 const rows = list => list.flatMap(c => live(c).map(t => ({ c, t }))).sort((x, y) => y.t.at - x.t.at);
 
+const ICONS = {
+  sale: 'M3 4h2l2.5 11h10l2-8H6M9 20h.01M17 20h.01',
+  pay: 'M3 7h16v12H3zM3 7l12-3v3M15 13h.01',
+  person: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-4 3-6 7-6s7 2 7 6M19 8v6M16 11h6',
+  box: 'M4 8l8-5 8 5v9l-8 4-8-4zM4 8l8 4 8-4M12 12v9'
+};
+const quick = (id, label, color) => `<button class="quick" id="${id}"><span style="background:${color}"><svg viewBox="0 0 24 24"><path d="${ICONS[id]}"/></svg></span>${label}</button>`;
+
 async function home() {
   nav(0);
-  const list = await all(), tx = rows(list), today = new Date().toDateString();
+  const list = await all(), goods = await products(), tx = rows(list), today = new Date().toDateString();
   const now = tx.filter(r => new Date(r.t.at).toDateString() === today);
   const sum = f => now.reduce((n, r) => n + f(r.t), 0);
-  app.innerHTML = `<div class="card">মোট বাকি<br><span class="due big">${taka(list.reduce((n, c) => n + c.due, 0))}</span></div>
-    <div class="card">আজকের বিক্রি: <b>${taka(sum(t => t.type === 'sale' ? t.total : 0))}</b><br>
-    আজ নগদ ও জমা পেয়েছেন: <b>${taka(sum(t => t.paid))}</b></div>
-    <div class="card">আজকের লাভ (তালিকার পণ্য থেকে): <b>${taka(sum(t => (t.items || []).reduce((n, i) => n + (i.price - i.cost) * i.qty, 0)))}</b></div>
-    <h3>সাম্প্রতিক লেনদেন</h3>${tx.slice(0, 10).map(r => line(r.c, r.t)).join('') || '<p>কাস্টমার পাতা থেকে বিক্রি বা জমা লিখুন।</p>'}`;
+  const low = goods.filter(p => p.stock / (p.sackKg || 1) <= 5);
+  app.innerHTML = `<input id="find" type="search" placeholder="কাস্টমার বা পণ্য খুঁজুন"><div id="found"></div>
+    <div class="card">আজকের লাভ<small>তালিকার পণ্য থেকে</small><span class="big profit">${taka(sum(t => (t.items || []).reduce((n, i) => n + (i.price - i.cost) * i.qty, 0)))}</span>
+    <div class="stats"><div>বিক্রি<b>${taka(sum(t => t.type === 'sale' ? t.total : 0))}</b></div><div>নগদ ও উশুল<b class="profit">${taka(sum(t => t.paid))}</b></div><div>মোট বাকি<b class="due">${taka(list.reduce((n, c) => n + c.due, 0))}</b></div></div></div>
+    <div class="quicks">${quick('sale', 'বিক্রি', '#0f4527')}${quick('pay', 'উশুল', '#f5b942')}${quick('person', 'কাস্টমার', '#dcebfa')}${quick('box', 'মাল কেনা', '#f9e2d5')}</div>
+    ${low.length ? `<div class="card warn"><b>স্টক কম:</b> ${low.map(p => esc(p.name)).join(', ')}</div>` : ''}
+    <h3>সাম্প্রতিক লেনদেন</h3>${tx.slice(0, 10).map(r => line(r.c, r.t)).join('') || '<p>উপরের বিক্রি বা উশুল বোতাম চেপে শুরু করুন।</p>'}`;
+  const $ = k => document.getElementById(k);
+  $('sale').onclick = () => customers('sale');
+  $('pay').onclick = () => customers('pay');
+  $('person').onclick = () => form();
+  $('box').onclick = () => goodsPage();
+  $('find').oninput = e => {
+    const q = e.target.value.trim().toLowerCase();
+    const people = q ? list.filter(c => (c.name + c.mobile + c.village).toLowerCase().includes(q)) : [];
+    const items = q ? goods.filter(p => (p.name + p.company + p.supplier + p.cat).toLowerCase().includes(q)) : [];
+    $('found').innerHTML = people.map(c => `<button class="row" data-c="${c.id}">${avatar(c)}<div>${esc(c.name)}<small>${esc(c.village)}</small></div><span class="due">${taka(c.due)}</span></button>`).join('')
+      + items.map(p => `<button class="row" data-p="${p.id}"><div>${esc(p.name)}<small>${p.cat}</small></div><span>${stockText(p)}</span></button>`).join('')
+      + (q && !people.length && !items.length ? '<p>কিছু পাওয়া যায়নি।</p>' : '');
+    document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => profile(b.dataset.c));
+    document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => stockForm(goods.find(p => p.id === b.dataset.p)));
+  };
 }
 
 async function ledger() {
@@ -260,7 +286,8 @@ async function goodsPage(cat = 'সব') {
   const list = (await products()).filter(p => cat === 'সব' || p.cat === cat)
     .sort((x, y) => (y.sell - y.buy) - (x.sell - x.buy));
   app.innerHTML = `<button id="add">+ নতুন পণ্য</button><select id="cat">${['সব', ...CATS].map(x => `<option ${x === cat ? 'selected' : ''}>${x}</option>`).join('')}</select>
-    ${list.map(p => `<button class="row" data-id="${p.id}"><div><b>${esc(p.name)}</b><small>${p.cat} · ${esc(p.company)} ${esc(p.supplier)}</small><small>ক্রয় ${taka(p.buy)}, বিক্রয় ${taka(p.sell)}, লাভ ${taka(p.sell - p.buy)}</small></div><span>${stockText(p)}</span></button>`).join('') || '<p>কোনো পণ্য নেই।</p>'}`;
+    ${list.map(p => `<button class="row" data-id="${p.id}"><div><b>${esc(p.name)}</b><small>${p.cat} · ${esc(p.company)} ${esc(p.supplier)}</small><small>ক্রয় ${taka(p.buy)}, বিক্রয় ${taka(p.sell)}, লাভ ${taka(p.sell - p.buy)}</small></div><span>${stockText(p)}</span></button><button class="plain stock" data-s="${p.id}">+ স্টক যোগ বা সংশোধন</button>`).join('') || '<p>কোনো পণ্য নেই।</p>'}`;
+  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => stockForm(list.find(p => p.id === b.dataset.s)));
   document.getElementById('add').onclick = () => goodsForm();
   document.getElementById('cat').onchange = e => goodsPage(e.target.value);
   document.querySelectorAll('.row').forEach(b => b.onclick = async () => goodsForm((await products()).find(p => p.id === b.dataset.id)));
@@ -277,7 +304,7 @@ function goodsForm(p) {
     ${num('buy', p?.sackKg ? 'ক্রয় দাম (প্রতি বস্তা)' : 'ক্রয় দাম (প্রতি বস্তা বা প্রতিটি)', p?.buy, true)}
     ${num('sell', 'বিক্রয় দাম (প্রতি বস্তা বা প্রতিটি)', p?.sell, true)}
     ${!p || p.sackKg ? num('kgSell', 'খুচরা প্রতি কেজি বিক্রয় দাম', p?.kgSell) : ''}
-    ${num('add', p ? 'নতুন কেনা মাল (বস্তা বা টি), উপরের ক্রয় দামে' : 'শুরুর স্টক (বস্তা বা টি)')}
+    ${p ? '' : num('add', 'শুরুর স্টক (বস্তা বা টি)')}
     <button>সেভ করুন</button> <button type="button" class="plain" id="back">ফিরে যান</button></form>
     ${(p?.purchases || []).slice().reverse().map(x => `<div class="card">${x.qty} ${p.sackKg ? 'বস্তা' : 'টি'} × ${taka(x.price)}<small>${when(x.at)} ${esc(x.supplier)}</small></div>`).join('')}`;
   document.getElementById('back').onclick = () => goodsPage();
@@ -287,7 +314,7 @@ function goodsForm(p) {
     btn.disabled = true;
     try {
       const item = p ? (await products()).find(x => x.id === p.id) : { id: 'p' + Date.now(), sackKg: Number(f.sackKg.value || 0), stock: 0, purchases: [] };
-      const size = item.sackKg || 1, add = Number(f.add.value || 0), price = Number(f.buy.value);
+      const size = item.sackKg || 1, add = Number(f.add?.value || 0), price = Number(f.buy.value);
       let buy = price;
       // আগের স্টক আর নতুন কেনার পরিমাণ ধরে গড় ক্রয় দাম
       if (p && add > 0 && price !== item.buy) {
@@ -312,6 +339,55 @@ function goodsForm(p) {
   };
 }
 
-openDB().then(d => { db = d; navigator.storage?.persist?.(); document.querySelectorAll('nav button').forEach((b, i) => b.onclick = [home, customers, () => goodsPage(), ledger][i]); return home(); })
+function stockForm(p) {
+  nav(2);
+  const size = p.sackKg || 1, unit = p.sackKg ? 'বস্তা' : 'টি';
+  app.innerHTML = `<h3>${esc(p.name)}</h3><p>এখন স্টক: <b>${stockText(p)}</b><br>এখনকার গড় ক্রয় দাম: ${taka(p.buy)}</p>
+    <form id="f"><label>নতুন কত ${unit} এলো<input name="qty" type="number" min="0.01" step="any" required></label>
+    <label>এবার প্রতি ${unit} কত দামে কিনলেন<input name="price" type="number" min="0" step="any" value="${p.buy}" required></label>
+    <input name="supplier" placeholder="সাপ্লায়ার" value="${esc(p.supplier)}"><div class="card" id="preview"></div><button>স্টকে যোগ করুন</button></form>
+    <h3>হিসাব না মিললে</h3><form id="g"><label>গুনে দেখলেন কত ${unit} আছে<input name="count" type="number" min="0" step="any" required></label><button class="plain">স্টক সংশোধন করুন</button></form>
+    <p><button class="plain" id="back">ফিরে যান</button></p>
+    ${(p.purchases || []).slice().reverse().map(x => `<div class="card">${x.fix ? `সংশোধন: ${x.from} থেকে ${x.qty} ${unit}` : `কেনা ${x.qty} ${unit} × ${taka(x.price)}`}<small>${when(x.at)} ${esc(x.supplier)}</small></div>`).join('')}`;
+  const f = document.getElementById('f').elements;
+  const average = (x, qty, price) => {
+    const old = Math.max(0, x.stock / size);
+    return +((old * x.buy + qty * price) / (old + qty)).toFixed(2);
+  };
+  const preview = () => {
+    const qty = Number(f.qty.value), price = Number(f.price.value);
+    document.getElementById('preview').innerHTML = qty > 0 ? `মোট স্টক হবে <b>${+(p.stock / size + qty).toFixed(2)} ${unit}</b><br>গড় ক্রয় দাম হবে <b>${taka(average(p, qty, price))}</b><br>এই কেনার মোট ${taka(qty * price)}` : 'পরিমাণ লিখলে হিসাব দেখাবে।';
+  };
+  f.qty.oninput = f.price.oninput = preview;
+  preview();
+  // একই লেনদেনে পড়ে তারপর লেখা হয়, যাতে পুরোনো স্টক দিয়ে হিসাব না বসে
+  const update = (btn, change) => {
+    btn.disabled = true;
+    const tr = db.transaction('products', 'readwrite'), ps = tr.objectStore('products');
+    ps.get(p.id).onsuccess = e => { const x = e.target.result; change(x); ps.put(x); };
+    tr.oncomplete = () => goodsPage();
+    tr.onerror = tr.onabort = () => { btn.disabled = false; alert('সেভ হয়নি। আবার চেষ্টা করুন।'); };
+  };
+  document.getElementById('f').onsubmit = e => {
+    e.preventDefault();
+    const qty = Number(f.qty.value), price = Number(f.price.value), supplier = f.supplier.value.trim();
+    update(e.submitter, x => {
+      x.buy = average(x, qty, price);
+      x.stock += qty * size;
+      x.purchases = [...(x.purchases || []), { at: Date.now(), qty, price, supplier }];
+    });
+  };
+  document.getElementById('g').onsubmit = e => {
+    e.preventDefault();
+    const count = Number(e.target.elements.count.value);
+    update(e.submitter, x => {
+      x.purchases = [...(x.purchases || []), { at: Date.now(), fix: true, from: +(x.stock / size).toFixed(2), qty: count, supplier: '' }];
+      x.stock = count * size;
+    });
+  };
+  document.getElementById('back').onclick = () => goodsPage();
+}
+
+openDB().then(d => { db = d; navigator.storage?.persist?.(); document.querySelectorAll('nav button').forEach((b, i) => b.onclick = [home, () => customers(), () => goodsPage(), ledger][i]); return home(); })
   .catch(() => app.textContent = 'ডেটা খোলা যায়নি। সাধারণ Chrome ট্যাবে খুলুন।');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
